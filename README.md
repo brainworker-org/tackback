@@ -148,6 +148,36 @@ panel.setActorColors(otherMap);
 
 `demo/demo.html` flips all of these live from its bottom-left bar.
 
+### Host extension points
+
+For a host that builds its own flow on top of the Pane. All are optional.
+
+| option | what it does |
+|---|---|
+| `anchorLabel(anchor)` | label for a text anchor's badge tooltip and Pane heading |
+| `badgeText(anchor, count)` | visible text of a text anchor's badge |
+| `commentLabel(comment)` | a line of context shown beside a comment in the timeline |
+| `mountPaneExtension(container, { anchor, getComments })` | host content inside the Pane; may return a cleanup function |
+| `altEnter` | Alt/Option+Enter commits too |
+| `awaitReply(anchor)` | return `false` for a thread that expects no reply |
+| `documentBarPopup`, `documentSnapshot()` | the DocumentBar opens the floating Pane; the snapshot is stored with the comment |
+
+```js
+const panel = attachPanel(tb, {
+  altEnter: true,
+  mountPaneExtension(container, { anchor, getComments }) {
+    const apply = document.createElement('button');
+    apply.textContent = 'Apply';
+    apply.onclick = () => applyProposal(anchor, getComments());   // yours
+    container.append(apply);
+  },
+});
+panel.openAnchor({ type: 'block', elementId: 'p1' }, { clientX: 200, clientY: 160 });
+```
+
+To move a comment after the text it points at has changed, call
+`tb.updateComment(id, { anchor })` with the new block or range anchor.
+
 ## Deleting
 Deletion is an **anchor-level** act: right-click an anchor → *Delete anchor* removes that whole
 conversation. The thread Pane offers no per-utterance delete — a reply belongs to its comment and goes

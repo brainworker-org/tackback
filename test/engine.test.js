@@ -121,3 +121,13 @@ test('a document comment lives in the same collection and round-trips through th
   assert.equal(back.replies.length, 1);
   void block;
 });
+
+test('updateComment can re-anchor a comment, and rejects an anchor it could not resolve', () => {
+  const tb = mountFresh();
+  const c = tb.addComment(blockInput());
+  tb.updateComment(c.id, { anchor: { type: 'block', elementId: 'p2' } });
+  assert.equal(tb.getComment(c.id).anchor.elementId, 'p2');
+  assert.throws(() => tb.updateComment(c.id, { anchor: { type: 'block' } }),
+    (err) => err instanceof TackbackError && err.code === 'INVALID_ANCHOR');
+  assert.equal(tb.getComment(c.id).anchor.elementId, 'p2');
+});

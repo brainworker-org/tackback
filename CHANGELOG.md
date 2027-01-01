@@ -4,6 +4,30 @@ All notable changes to `@brainworker/tackback` are documented here. The format f
 [Keep a Changelog](https://keepachangelog.com/), and the project uses [SemVer](https://semver.org/)
 (pre-1.0: the public **JavaScript** API may still change before 1.0).
 
+## [Unreleased]
+
+Extension points for a host that puts its own content into Tackback's Pane, for example a proposed
+rewrite with buttons to apply or dismiss it. Every new option is off unless you pass it.
+
+### Added
+
+- `panel.openAnchor(anchor, position)` opens an indexed block or range from host code.
+- `anchorLabel`, `badgeText` and `commentLabel` let the host label anchors, badges and comments.
+- `mountPaneExtension(container, { anchor, getComments })` adds host content to the Pane, with an
+  optional cleanup function.
+- `altEnter` lets Alt/Option+Enter commit, next to Cmd/Ctrl+Enter.
+- `awaitReply(anchor)` can mark a thread as one that expects no reply.
+- `documentBarPopup` and `documentSnapshot` make the DocumentBar open the floating Pane.
+- `core.updateComment(id, { anchor })` is now a typed, validated way to re-anchor a comment.
+
+### Changed
+
+- Right-clicking a block or phrase that already has a thread opens that thread. It used to open an
+  empty composer.
+- An `author` object with a `name` is displayed by that name. `id` remains the identity.
+- Cmd/Ctrl+Enter no longer commits while an input method is still composing.
+- `updateComment` throws `INVALID_ANCHOR` for a malformed `anchor` in the patch instead of storing it.
+
 ## [0.9.11] — 2026-08-16
 
 **Zoom was never part of how a badge worked out where to sit, and the answer to "which viewport?"

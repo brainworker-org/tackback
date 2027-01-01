@@ -69,6 +69,7 @@ function fakeElement(doc, tag) {
     remove() { el.parentNode?.removeChild(el); },
     append(...cs) { cs.forEach((c) => el.appendChild(typeof c === 'object' ? c : doc.createTextNode(String(c)))); },
     matches: (sel) => matches(el, sel),
+    contains(other) { let n = other; while (n) { if (n === el) return true; n = n.parentNode; } return false; },
     closest(sel) { let n = el; while (n) { if (n.matches?.(sel)) return n; n = n.parentNode; } return null; },
     // Pointer capture was invisible to every test here: the fixture implemented neither call, so the
     // panel's `?.` calls silently did nothing and a capture retained past teardown could not be seen.
@@ -311,7 +312,7 @@ function instrumentEnv({ noRaf = false } = {}) {
 }
 
 /** Mount a core + panel on a fresh fake document. Returns everything a test needs to drive it. */
-function mountPanel({ comments = [], controls, instrument = false, setup, noRaf = false, storage: storageOverride, theme } = {}) {
+function mountPanel({ comments = [], controls, instrument = false, setup, noRaf = false, storage: storageOverride, theme, panelOptions = {} } = {}) {
   const env = instrument ? instrumentEnv({ noRaf }) : null;
   const doc = fakeDoc();
   // mount on the body, as a page with no explicit root does — that is what puts the lane INSIDE the
@@ -326,7 +327,7 @@ function mountPanel({ comments = [], controls, instrument = false, setup, noRaf 
   setup?.(doc, root, core);
   // Taken after the core is mounted and after the host page exists, and before the panel attaches.
   const before = env ? env.census(doc) : null;
-  const panel = attachPanel(core, { root, target: doc.body, ...(controls ? { controls } : {}), ...(theme !== undefined ? { theme } : {}) });
+  const panel = attachPanel(core, { root, target: doc.body, ...(controls ? { controls } : {}), ...(theme !== undefined ? { theme } : {}), ...panelOptions });
   // Restoring the globals comes FIRST and unconditionally: a teardown that throws before putting the
   // environment back leaves every later test running against stubs, which is how a single mistake
   // here once hung the whole suite rather than failing one case.
@@ -3072,4 +3073,97 @@ test('P-12: a corrupted coordinate is repaired by one call to the escape hatch',
   const after = f.badges().map((b) => `${b.__tbComments?.[0]?.id}:${b.style.left},${b.style.top}`).sort();
   assert.deepEqual(after, good, 'one call puts every badge back where it belongs');
   f.restore();
+});
+
+// ---- host extension points ----------------------------------------------------------------------
+
+const withParagraph = (doc, root) => {
+  const p = doc.createElement('p');
+  p.id = 'p1';
+  p.setAttribute('data-tb-anchor', '');
+  p.textContent = 'Publishing starts on Friday.';
+  root.appendChild(p);
+};
+const p1 = { type: 'block', elementId: 'p1' };
+const typeInto = (f, body) => {
+  const ta = f.doc.querySelector('.tb-pane').querySelector('textarea');
+  ta.value = body;
+  ta.dispatchEvent({ type: 'input' });
+  return ta;
+};
+const enter = (ta, mods) => ta.dispatchEvent({ type: 'keydown', key: 'Enter', ...mods });
+
+test('openAnchor: opens the existing thread of an indexed block, and refuses anything else', () => {
+  const f = mountPanel({ instrument: true, setup: withParagraph,
+    comments: [{ id: 'b1', anchor: p1, body: 'make it Monday', createdAt: '2026-08-06T10:00:00.000Z' }] });
+  try {
+    assert.equal(f.panel.openAnchor({ type: 'block', elementId: 'nowhere' }), false);
+    assert.equal(f.panel.openAnchor(p1), true);
+    assert.match(f.doc.querySelector('.tb-pane').textContent, /make it Monday/);
+  } finally { f.panel.destroy(); f.restore(); }
+});
+
+test('altEnter: Alt+Enter commits only when the host turns it on', () => {
+  for (const [altEnter, expected] of [[false, 0], [true, 1]]) {
+    const f = mountPanel({ instrument: true, setup: withParagraph, panelOptions: { altEnter } });
+    try {
+      f.panel.openAnchor(p1);
+      enter(typeInto(f, 'make it Monday'), { altKey: true });
+      assert.equal(f.core.listComments().length, expected, `altEnter: ${altEnter}`);
+    } finally { f.panel.destroy(); f.restore(); }
+  }
+});
+
+test('IME: the Enter that ends a composition does not commit', () => {
+  const f = mountPanel({ instrument: true, setup: withParagraph });
+  try {
+    f.panel.openAnchor(p1);
+    const ta = typeInto(f, 'text being composed');
+    enter(ta, { ctrlKey: true, isComposing: true });
+    ta.dispatchEvent({ type: 'compositionstart' });
+    enter(ta, { ctrlKey: true });
+    assert.equal(f.core.listComments().length, 0);
+    ta.dispatchEvent({ type: 'compositionend' });
+    enter(ta, { ctrlKey: true });
+    assert.equal(f.core.listComments().length, 1);
+  } finally { f.panel.destroy(); f.restore(); }
+});
+
+test('labels and Pane extension: the host supplies them, and the extension is cleaned up', () => {
+  let cleaned = 0, seen = null;
+  const f = mountPanel({ instrument: true, setup: withParagraph,
+    comments: [{ id: 'b1', anchor: p1, body: 'make it Monday', createdAt: '2026-08-06T10:00:00.000Z' }],
+    panelOptions: {
+      anchorLabel: () => 'Paragraph 1',
+      badgeText: (anchor, count) => `EN ${count}`,
+      commentLabel: () => 'about: English',
+      mountPaneExtension: (container, { getComments }) => {
+        seen = getComments().map((c) => c.id);
+        return () => { cleaned += 1; };
+      },
+    } });
+  try {
+    f.env.flush();
+    assert.equal(f.badges()[0].textContent, 'EN 1');
+    assert.equal(f.badges()[0].title, 'Paragraph 1 (1)');
+    f.panel.openAnchor(p1);
+    assert.match(f.doc.querySelector('.tb-pane').textContent, /Paragraph 1[\s\S]*about: English/);
+    assert.deepEqual(seen, ['b1']);
+    f.panel.destroy();
+    assert.equal(cleaned, 1);
+  } finally { f.panel.destroy(); f.restore(); }
+});
+
+test('documentBarPopup: the bar opens a Pane, and the comment carries the host snapshot', () => {
+  const f = mountPanel({ instrument: true, panelOptions: {
+    documentBarPopup: true, documentSnapshot: () => ({ section: 'whole document' }),
+  } });
+  try {
+    assert.equal(f.lane().querySelector('textarea'), null);
+    f.laneHead().click();
+    enter(typeInto(f, 'keep the tone plain'), { ctrlKey: true });
+    const [c] = f.core.listComments();
+    assert.equal(c.anchor.type, 'document');
+    assert.equal(c.snapshot.section, 'whole document');
+  } finally { f.panel.destroy(); f.restore(); }
 });

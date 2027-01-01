@@ -20,7 +20,7 @@ import { newId } from './id.js';
  * @typedef {{ type: 'region', surfaceId: string, pageIndex?: number, rect: NormalizedRect, fallback?: RegionFallback, events?: AnchorEvent[], capture?: Capture }} RegionAnchor
  * @typedef {{ type: 'document' }} DocumentAnchor   // the document AS A WHOLE — see isValidAnchor
  * @typedef {BlockAnchor | RangeAnchor | RegionAnchor | DocumentAnchor} Anchor
- * @typedef {string | { id: string, kind?: 'human'|'ai'|string }} Author  // string (legacy/simple) or provenance object (spec REQ-301)
+ * @typedef {string | { id: string, name?: string, kind?: 'human'|'ai'|string }} Author  // name is for display; id is identity
  * @typedef {Object} Reply
  * @property {string} id
  * @property {string} body
