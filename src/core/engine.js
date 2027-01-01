@@ -216,10 +216,14 @@ class TackbackInstance {
     return comment;
   }
 
-  /** @param {string} id @param {{body?:string,reaction?:string}} patch @returns {Comment} */
+  /** @param {string} id @param {{body?:string,reaction?:string,anchor?:import('./model.js').Anchor}} patch @returns {Comment} */
   updateComment(id, patch) {
     this._assertWritable();
     if (!this._store.has(id)) throw new TackbackError('COMMENT_NOT_FOUND', `no comment ${id}`);
+    if (patch && 'anchor' in patch) {
+      if (!isValidAnchor(patch.anchor)) throw new TackbackError('INVALID_ANCHOR', 'updateComment requires a valid replacement anchor');
+      patch = { ...patch, anchor: canonical(patch.anchor) };
+    }
     const { diff, previous, next } = this._store.update(id, patch, nowIso());
     this._commit(diff, 'local');
     this._emitter.emit('comment:update', { comment: next, previous });

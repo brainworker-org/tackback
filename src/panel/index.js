@@ -179,6 +179,15 @@ const PANEL_CSS = `
 /**
  * @param {import('../core/engine.js').TackbackInstance} core
  * @param {object} [options]  { root?, theme?, reactions?, actorColors?, locale?, labels?, target?, controls? }
+ *   `altEnter` enables Alt/Option+Enter alongside Cmd/Ctrl+Enter.
+ *   `anchorLabel(anchor)` optionally supplies a label for text-anchor badges and the Pane heading.
+ *   `badgeText(anchor, count)` optionally shortens the visible badge; its full label remains in the title.
+ *   `awaitReply(anchor)` can return false for a thread that collects local feedback without a reply.
+ *   `documentBarPopup` uses the document bar's button and count to open the shared floating Pane.
+ *   `documentSnapshot()` supplies the snapshot for a document comment saved from that Pane.
+ *   `commentLabel(comment)` optionally displays context beside a comment in the timeline.
+ *   `mountPaneExtension(container, { anchor, getComments })` adds host content to the Pane and
+ *   can return a cleanup function. `getComments()` reads that Pane's current conversation.
  *   `actorColors` maps an author CATEGORY (`author.kind`, opaque to Tackback) to a CSS color, e.g.
  *   `{ ai: '#2563eb', human: '#db2777' }`; an anchor is tinted by its last speaker's category. With
  *   no map, authors fall back to a generic per-identity hue. Tackback ships no categories or colors.
@@ -484,8 +493,8 @@ export function attachPanel(core, options = {}) {
     laneHead.append(laneTitle, laneCount);
     laneBody = el(doc, 'div', 'tb-docbar-body');           // the thread, revealed on expand
     laneComposer = el(doc, 'div', 'tb-docbar-composer');   // …and the input, which never hides
-    laneHead.onclick = () => toggleLane();
-    lane.append(laneHead, laneBody, laneComposer);
+    laneHead.onclick = (event) => options.documentBarPopup ? openDocumentThread(event) : toggleLane();
+    lane.append(...(options.documentBarPopup ? [laneHead] : [laneHead, laneBody, laneComposer]));
     target.appendChild(ownNode(lane));
   }
   // The conversation is built with the lane, not on first expand: its composer is visible from the
@@ -572,6 +581,14 @@ export function attachPanel(core, options = {}) {
     const col = actorColorOf(lastSpeaker(comments));
     if (col) { node.style.background = col; node.style.color = '#fff'; }
   }
+  function labelTextBadge(badge, comments) {
+    const anchor = comments[0].anchor;
+    const label = options.anchorLabel?.(anchor);
+    const count = utteranceCount(comments);
+    badge.setAttribute('data-tb-element', anchor.elementId);
+    badge.textContent = options.badgeText?.(anchor, count) ?? ('💬' + count + (label ? ` ${label}` : ''));
+    if (label) badge.title = `${label} (${count})`;
+  }
   function renderMarks() {
     const currentOrphans = new Set();
     // collect orphan/resolve decisions during the render and APPLY them after the pass — calling
@@ -618,13 +635,13 @@ export function attachPanel(core, options = {}) {
     for (const comments of byElement.values()) {
       const r = resolveAnchorDom(comments[0].anchor, doc, core.surfaces);
       const badge = el(doc, 'span', 'tb-badge');
-      badge.textContent = '💬' + utteranceCount(comments);
+      labelTextBadge(badge, comments);
       paintAnchor(badge, comments);
       badge.__tbComments = comments;   // for the right-click delete-anchor menu
       badge.onclick = (ev) => { ev.stopPropagation(); openThread(comments, ev); };
       if (!r) {   // unresolvable block → orphaned (REQ-004): never silently dropped, shown dimmed at the surface origin
         markOrphan(comments);
-        badge.classList.add('tb-orphan'); badge.title = comments[0].anchor.elementId;
+        badge.classList.add('tb-orphan'); badge.title ||= comments[0].anchor.elementId;
         placeBadge(badge, orphanSpot, rootRect);
         continue;
       }
@@ -640,7 +657,7 @@ export function attachPanel(core, options = {}) {
       const hit = element ? resolveQuoteSelector(element.textContent, anchor.selector) : null;
       const range = hit ? offsetsToRange(element, hit.start, hit.end) : null;
       const badge = el(doc, 'span', 'tb-badge');
-      badge.textContent = '💬' + utteranceCount(comments);
+      labelTextBadge(badge, comments);
       paintAnchor(badge, comments);
       badge.__tbComments = comments;   // for the right-click delete-anchor menu
       badge.onclick = (ev) => { ev.stopPropagation(); openThread(comments, ev); };
@@ -652,7 +669,7 @@ export function attachPanel(core, options = {}) {
         // drifted → orphaned (REQ-004), reported on TRANSITION only; dimmed badge at the element if present,
         // else at the surface origin — never silently hidden.
         markOrphan(comments);
-        badge.classList.add('tb-orphan'); badge.title = anchor.selector.exact;
+        badge.classList.add('tb-orphan'); badge.title ||= anchor.selector.exact;
         placeBadge(badge, element ? element.getBoundingClientRect() : orphanSpot, rootRect);
       }
     }
@@ -739,6 +756,7 @@ export function attachPanel(core, options = {}) {
   }
   let pane = null;
   let popupCleanup = null;
+  let extensionCleanup = null;
   let popupHost = null;    // the host wrapping the open Pane, if any
   let popupConv = null;    // the conversation the open Pane hosts, if any
   // Every conversation currently on screen. It used to be three singleton slots, which encoded
@@ -760,7 +778,10 @@ export function attachPanel(core, options = {}) {
   // empty save) removes the dashed rect, so no orphaned region ever lingers.
   function closePopup() {
     popupCleanup?.(); popupCleanup = null;
+    const cleanup = extensionCleanup; extensionCleanup = null;
+    if (typeof cleanup === 'function') cleanup();
     releaseHost(popupHost); popupHost = null; popupConv = null; pane = null;
+    if (options.documentBarPopup) laneHead?.setAttribute('aria-expanded', 'false');
     if (pendingRegionEl) { pendingRegionEl.remove(); pendingRegionEl = null; }
     doc.documentElement.classList.remove('tb-pane-open');   // region affordances (resize grip / move cursor) re-enabled
     core.reportThreadVisibility();
@@ -843,6 +864,7 @@ export function attachPanel(core, options = {}) {
   let reactionId = draft?.reaction || '';
   const anchorEl = el(doc, 'div', 'tb-pane-label'); anchorEl.textContent = '📍 ' + anchorLabel;
   const ta = doc.createElement('textarea'); ta.placeholder = t('pane.placeholder');
+  ta.setAttribute('aria-label', lbl('pane.composerLabel', t('pane.placeholder')));
   if (draft?.body) ta.value = draft.body;          // restore preserved input
   const rwrap = el(doc, 'div', 'tb-reactions');
   for (const def of reactions) {
@@ -875,13 +897,19 @@ export function attachPanel(core, options = {}) {
   };
   const tintRow = (row, who, author) => { const r = { row, who, author }; tinted.push(r); applyTint(r); };
   const whoLabel = (author) => {
-    const key = tbAuthorKey(author);
+    const key = (typeof author === 'object' && author?.name) || tbAuthorKey(author);
     if (!key) return null;
     const wl = el(doc, 'span', 'tb-who'); wl.textContent = `${key}: `;
     return wl;
   };
   const commentRow = (c) => {
     const row = el(doc, 'div', 'tb-c');
+    const context = options.commentLabel?.(c);
+    if (context) {
+      const label = el(doc, 'div', 'tb-comment-label');
+      label.textContent = context;
+      row.appendChild(label);
+    }
     const { icon } = c.reaction ? resolveReaction(reactions, c.reaction, i18n.active) : { icon: '' };
     const wl = whoLabel(c.author);
     if (wl) row.appendChild(wl);
@@ -1002,9 +1030,15 @@ export function attachPanel(core, options = {}) {
   };
   ta.addEventListener('input', updateSaveState);
   updateSaveState();   // initial: reflects any restored draft (body/reaction)
-  // Cmd/Ctrl+Enter commits — but only when the button itself would: the keyboard path obeys the same
-  // empty-commit rule, and never dismisses its host as a side effect of an empty box.
-  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !save.disabled) save.click(); });
+  let composing = false;
+  ta.addEventListener('compositionstart', () => { composing = true; });
+  ta.addEventListener('compositionend', () => { composing = false; });
+  ta.addEventListener('keydown', (e) => {
+    if (composing || e.isComposing || e.keyCode === 229 || e.key !== 'Enter'
+      || !(e.metaKey || e.ctrlKey || (options.altEnter && e.altKey))) return;
+    e.preventDefault?.();
+    if (!save.disabled) save.click();
+  });
   const clearDraft = () => { if (draftKey != null) drafts.delete(draftKey); };
   // preserve unsaved input on dismiss-by-outside-click / Escape; explicit Cancel discards it.
   const preserveDraft = () => {
@@ -1014,6 +1048,7 @@ export function attachPanel(core, options = {}) {
   };
   if (cancel) cancel.onclick = () => { clearDraft(); onClose(); };
   save.onclick = () => {
+    if (composing) return;
     const body = ta.value.trim();
     if (!canCommit(body, reactionId)) { clearDraft(); return onClose(); }
     // watch what gets drawn while the commit runs: `addComment` delivers its events synchronously,
@@ -1036,7 +1071,7 @@ export function attachPanel(core, options = {}) {
     inFlight = drawnDuringCommit;
     try { sync(); } finally { inFlight = null; }
     if (commit.closeOnCommit) return onClose();   // …and only now is dismissal the host's call
-    markSent();
+    if (options.awaitReply?.(anchor) !== false) markSent();
     // …and only now judge what landed during the commit. The utterance we just committed does not
     // answer itself; anything else said in this thread does — including a reply an integrator sent
     // synchronously from its `comment:add` handler, which would otherwise leave the marker waiting
@@ -1052,6 +1087,7 @@ export function attachPanel(core, options = {}) {
     // open Pane, and then Save/Send and close-vs-stay-open must both follow it.
     commit = popupCommit(core.getTransport());
     ta.placeholder = t('pane.placeholder');
+    ta.setAttribute('aria-label', lbl('pane.composerLabel', t('pane.placeholder')));
     if (cancel) cancel.textContent = t('pane.cancel');
     save.textContent = commit.action === 'send' ? lbl('pane.send', 'Send') : t('pane.save');
     [...rwrap.children].forEach((b, idx) => {
@@ -1072,6 +1108,7 @@ export function attachPanel(core, options = {}) {
       // remembered this at construction time would name an uncommitted draft forever.
       identity: () => threadKey,
       anchorOf: () => anchor,
+      getComments: () => core.listComments().filter((comment) => threadKeyOf(comment) === threadKey),
       // Set with a value to record the last place authority named; called with none to read it back.
       anchorMemo: (a) => { if (a) lastAuthoritative = a; return lastAuthoritative; },
       dispose: () => conversations.delete(handle),
@@ -1097,6 +1134,11 @@ export function attachPanel(core, options = {}) {
     hosts.add(popupHost);
     pane.append(...conv.nodes);
     doc.body.appendChild(pane);
+    if (options.mountPaneExtension && anchor) {
+      const extension = el(doc, 'div', 'tb-pane-extension');
+      pane.appendChild(extension);
+      extensionCleanup = options.mountPaneExtension(extension, { anchor, getComments: conv.getComments });
+    }
     core.reportThreadVisibility();
     const vw = globalThis.innerWidth || 1024, vh = globalThis.innerHeight || 768;
     const pos = clampToViewport(ev?.clientX ?? 120, ev?.clientY ?? 120, pane.offsetWidth, pane.offsetHeight, vw, vh);
@@ -1128,7 +1170,7 @@ export function attachPanel(core, options = {}) {
   // integrator that hides the control can still reach the thread — the panel's standing rule is that
   // a hidden control never means a lost capability.
   function openDocumentThread(ev) {
-    if (lane) return void toggleLane(true);   // the lane IS the document thread's surface
+    if (lane && !options.documentBarPopup) return void toggleLane(true);
     const a = { type: 'document' };
     const existing = core.listComments().filter((c) => c.anchor && c.anchor.type === 'document');
     openPopup({
@@ -1137,13 +1179,16 @@ export function attachPanel(core, options = {}) {
       draftKey: anchorKey(a),
       threadKey: 'document',
       anchor: a,
-      onSave: (body, reaction) => core.addComment({ anchor: a, body, reaction }),
+      onSave: (body, reaction) => core.addComment({ anchor: a, body, reaction, snapshot: options.documentSnapshot?.() }),
     }, ev);
+    if (options.documentBarPopup) laneHead?.setAttribute('aria-expanded', 'true');
   }
 
   function anchorLabelOf(a) {
     const spec = anchorLabelSpec(a);
     if (!spec) return null;                       // an unknown kind gets no label rather than block's
+    const label = options.anchorLabel?.(a);
+    if (label) return spec.kind === 'range' ? `${label} · ${spec.text}` : label;
     if (spec.kind === 'document') return lbl('anchor.document', 'this document');
     if (spec.kind === 'block') {
       const elx = doc.getElementById(spec.elementId);
@@ -1163,16 +1208,25 @@ export function attachPanel(core, options = {}) {
     if (!elx) return;
     // text selected within this element → pin the phrase (range); else comment the block.
     const sel = selectionOffsetsWithin(elx, win.getSelection?.());
-    let anchor, snapshot;
-    if (sel) {
-      const selector = buildQuoteSelector(elx.textContent, sel.start, sel.end);
-      anchor = { type: 'range', elementId: elx.id, selector };
-      snapshot = { section: elx.getAttribute('data-tb-section') || undefined, quote: selector.exact };
-    } else {
-      anchor = { type: 'block', elementId: elx.id };
-    }
-    openPopup({ anchorLabel: anchorLabelOf(anchor), existing: [], draftKey: anchorKey(anchor), threadKey: threadKeyOf({ anchor }), anchor, onSave: (body, reaction) => core.addComment({ anchor, body, reaction, snapshot }) }, e);
+    const selector = sel ? buildQuoteSelector(elx.textContent, sel.start, sel.end) : null;
+    openTextAnchor(selector?.exact ? { type: 'range', elementId: elx.id, selector }
+      : { type: 'block', elementId: elx.id }, e);
   };
+  /** @param {import('../core/model.js').BlockAnchor | import('../core/model.js').RangeAnchor} anchor
+   *  @param {{clientX:number,clientY:number}} [position] */
+  function openTextAnchor(anchor, position) {
+    const element = doc.getElementById(anchor.elementId);
+    if (!element || !element.hasAttribute('data-tb-anchor')) return false;
+    const threadKey = threadKeyOf({ anchor });
+    const comments = core.listComments().filter((c) => threadKeyOf(c) === threadKey);
+    if (comments.length) { openThread(comments, position); return true; }
+    const snapshot = anchor.type === 'range'
+      ? { section: element.getAttribute('data-tb-section') || undefined, quote: anchor.selector.exact }
+      : undefined;
+    openPopup({ anchorLabel: anchorLabelOf(anchor), existing: [], draftKey: anchorKey(anchor), threadKey, anchor,
+      onSave: (body, reaction) => core.addComment({ anchor, body, reaction, snapshot }) }, position);
+    return true;
+  }
   const onContext = (e) => {
     if (e.target.closest('.tb-pane,.tb-console,.tb-docbar')) return;
     // right-click ON an anchor's badge → the anchor context menu (Delete anchor), not a new
@@ -1518,6 +1572,11 @@ export function attachPanel(core, options = {}) {
   // bar would sit behind it. Follow the visual viewport's bottom edge instead.
   const placeLane = () => {
     if (!lane) return;
+    if (options.documentBarPopup) {
+      const hidden = vv ? Math.max(0, (globalThis.innerHeight || 0) - (vv.height + vv.offsetTop)) : 0;
+      lane.style.bottom = `calc(16px + env(safe-area-inset-bottom, 0px) + ${Math.round(hidden)}px)`;
+      return;
+    }
     // MEASURE the panel rather than guessing at it: its width follows its labels, so a fixed
     // reservation is wrong the moment the locale changes or a control is toggled. The panel is
     // Tackback's own chrome, so measuring it is fair game; anything the HOST puts down there is the
@@ -1608,7 +1667,7 @@ export function attachPanel(core, options = {}) {
   }
   onCore('unread:change', syncUnread);
   onCore('transport:change', () => broadcast((c) => c.relabel()));   // Save ⇄ Send, live, on every host
-  if (lane) buildLaneConversation();   // late: the factory closes over drafts/reactions declared above
+  if (lane && !options.documentBarPopup) buildLaneConversation();   // the factory closes over drafts/reactions declared above
   if (lane) placeLane();
   onCore('ready', () => { hintEl.textContent = core.surfaces.size ? t('hint.pdf') : t('hint.html'); renderMarks(); });
   renderMarks();
@@ -1624,7 +1683,16 @@ export function attachPanel(core, options = {}) {
     registerLocale(lang, bundle) { if (destroyed) return; i18n.register(lang, bundle); },
     toggleMarks() { if (destroyed) return; doc.documentElement.classList.toggle('tb-hide'); },
     /** Open the conversation about the document as a whole — the lane when it is on, else a Pane. */
-    openDocumentThread() { if (destroyed) return; openDocumentThread(); },
+    /** @param {{clientX:number,clientY:number}} [position] */
+    openDocumentThread(position) { if (destroyed) return; openDocumentThread(position); },
+    /** Open an indexed block or range through the same path as the built-in right-click.
+     *  @param {import('../core/model.js').BlockAnchor | import('../core/model.js').RangeAnchor} anchor
+     *  @param {{clientX:number,clientY:number}} [position] */
+    openAnchor(anchor, position) {
+      if (destroyed || !root.contains(doc.getElementById(anchor.elementId))) return false;
+      popupConv?.preserveDraft();
+      return openTextAnchor(anchor, position);
+    },
     /** Expand or collapse the document lane. Returns its resulting state (false when it is off). */
     toggleDocumentBar(force) { return destroyed ? false : toggleLane(force); },
     destroy() {
